@@ -7,7 +7,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-import Cumulative_Dollar_Auction_Game_local as engine
+import Cumulative_Dollar_Auction_Game_Local as engine
 
 DISPLAY_TO_OPPORTUNITY_DELAY_MS = 1000
 BG = "#101827"
@@ -88,11 +88,7 @@ class AuctionApp:
         self.mode_var = tk.StringVar(value="A")
         self.p1_var = tk.StringVar(value="Player A")
         self.p2_var = tk.StringVar(value="Player B")
-        fields = [("Prize value (USD)", self.prize_var), 
-                  ("USD-to-toman rate (toman per USD)", self.rate_var),
-                  ("Rate source / description", self.source_var),
-                  ("Participant 1 label (pseudonym only)", self.p1_var),
-                  ("Participant 2 label (pseudonym only)", self.p2_var)]
+        fields = [("Prize value (USD)", self.prize_var), ("USD-to-toman rate (toman per USD)", self.rate_var), ("Rate source / description", self.source_var), ("Participant 1 label (pseudonym only)", self.p1_var), ("Participant 2 label (pseudonym only)", self.p2_var)]
         for row, (label, var) in enumerate(fields):
             self._tk_label(card, label, bg=PANEL, fg=MUTED).grid(row=row, column=0, sticky="w", pady=6)
             entry = tk.Entry(card, textvariable=var, bg="#f8fafc", fg="#111827", insertbackground="#111827", relief="flat", font=("Segoe UI", 11), width=38)
@@ -102,7 +98,7 @@ class AuctionApp:
         modebox.grid(row=5, column=1, sticky="w", padx=(20, 0), pady=8)
         for label, value in [("A · opportunity start → response", "A"), ("B · opponent display → response", "B")]:
             tk.Radiobutton(modebox, text=label, variable=self.mode_var, value=value, bg=PANEL, fg=TEXT, selectcolor=PANEL_ALT, activebackground=PANEL, activeforeground=TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=2)
-        self._tk_label(outer, "Bids are entered in toman and grouped by thousands as you type. No fixed bid increment or maximum is imposed.", bg=BG, fg=MUTED, wraplength=800, justify="left").pack(anchor="w", pady=(16, 6))
+        self._tk_label(outer, "Contributions are entered in toman and grouped by thousands. Every contribution is added to your previous total; the new contribution may be lower than your previous one.", bg=BG, fg=MUTED, wraplength=800, justify="left").pack(anchor="w", pady=(16, 6))
         self._tk_label(outer, f"Timing prototype: response controls activate {DISPLAY_TO_OPPORTUNITY_DELAY_MS} ms after the turn information is processed by the GUI.", bg=BG, fg=MUTED, wraplength=800, justify="left").pack(anchor="w", pady=(0, 16))
         tk.Button(outer, text="VALIDATE SETTINGS  →  START", command=self.start_game, bg=ACCENT, fg="#082f49", activebackground="#a5f3fc", activeforeground="#082f49", relief="flat", font=("Segoe UI", 11, "bold"), padx=18, pady=10, cursor="hand2").pack(anchor="w")
         self._tk_label(outer, "Research prototype only · Not yet validated for formal data collection", bg=BG, fg="#fda4af", font=("Segoe UI", 9, "italic")).pack(anchor="w", pady=(18, 0))
@@ -122,7 +118,12 @@ class AuctionApp:
             messagebox.showerror("Invalid labels", "Use distinct participant labels.")
             return
         source = self.source_var.get().strip() or "Not provided by researcher"
-        self.pending_settings = {"prize_usd": prize_usd, "rate": rate,  "p1_label": p1_label, "p2_label": p2_label, "source": self.source_var.get().strip() or "Not provided by researcher", "reaction_mode": engine.MODE_A if self.mode_var.get() == "A" else engine.MODE_B}
+        self.pending_settings = {"prize_usd": prize_usd,
+                                 "rate": rate,
+                                 "p1_label": p1_label,
+                                 "p2_label": p2_label,
+                                 "source": self.source_var.get().strip() or "Not provided by researcher",
+                                 "reaction_mode": engine.MODE_A if self.mode_var.get() == "A" else engine.MODE_B}
         self._show_instructions_page()
 
     def _show_instructions_page(self):
@@ -132,15 +133,16 @@ class AuctionApp:
         page = tk.Frame(self.root, bg=BG, padx=34, pady=28)
         page.pack(fill="both", expand=True)
         self._tk_label(page, "DOLLAR AUCTION  /  GAME 2", bg=BG, fg=ACCENT, font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        self._tk_label(page, "Before the first bid", bg=BG, fg=TEXT, font=("Segoe UI", 24, "bold")).pack(anchor="w", pady=(5, 18))
+        self._tk_label(page, "Before the first contribution", bg=BG, fg=TEXT, font=("Segoe UI", 24, "bold")).pack(anchor="w", pady=(5, 18))
         card = tk.Frame(page, bg=PANEL, padx=24, pady=22)
         card.pack(fill="both", expand=True)
-        paragraphs = [("HOW TO PLAY", "You are playing a two-person dollar auction. The prize value is shown in toman. Each new valid bid must be strictly higher than the current highest bid. There is no fixed bid increment or maximum bid."), ("YOUR OPTIONS", "Submit a valid bid or pass. After at least one valid bid, a pass ends the game. If nobody has bid yet, the other participant receives an opening opportunity."), ("PAYMENT RULE · GAME 2", "The winner receives the prize. BOTH participants (winner and loser) pay the sum of all their own bids from the first stage through the final stage. Each bid is added to that participant’s cumulative payment; earlier bids are not refunded or replaced."), ("POST-GAME ANALYSIS", "No competitive-arousal category is selected during play. After the game, each participant’s cumulative own bids are categorized relative to the prize: A = below 50%; B = 50% through 100%; C = above 100%. Once a cumulative total exceeds the prize, all later events are marked red/C, including a final pass.")]
+        paragraphs = [("HOW TO PLAY", "You are playing a two-person dollar auction. The prize value is shown in toman. Enter a positive contribution. It is added to your own cumulative total. Your new cumulative total must exceed the opponent’s cumulative total; the new contribution itself may be equal to or lower than your previous contribution."), ("YOUR OPTIONS", "Submit a valid bid or pass. After at least one valid bid, a pass ends the game. If nobody has bid yet, the other participant receives an opening opportunity."), ("PAYMENT RULE · GAME 2", "The winner is the participant with the higher cumulative total. BOTH participants pay the sum of all their own contributions. Every new contribution is added to the player’s previous cumulative total. The amount entered now does not need to exceed the previous individual contribution; only the resulting cumulative total must exceed the opponent’s current cumulative total."), ("POST-GAME ANALYSIS", "No competitive-arousal category is selected during play. After the game, each participant’s cumulative total is categorized relative to the prize: A = below 50%; B = 50% through 100%; C = above 100%. Once a cumulative total exceeds the prize, later events remain red/C, including a final pass.")]
         for heading, body in paragraphs:
             self._tk_label(card, heading, bg=PANEL, fg=HIGHLIGHT, font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(0, 4))
             self._tk_label(card, body, bg=PANEL, fg=TEXT, wraplength=790, justify="left", font=("Segoe UI", 11)).pack(anchor="w", fill="x", pady=(0, 15))
         self._tk_label(page, "Please read the instructions before continuing.", bg=BG, fg=MUTED, font=("Segoe UI", 9, "italic")).pack(anchor="w", pady=(12, 10))
-        tk.Button(page, text="I HAVE READ THE INSTRUCTIONS  ·  BEGIN GAME  →", command=self._begin_game, bg=ACCENT, fg="#082f49", activebackground="#a5f3fc", relief="flat", font=("Segoe UI", 11, "bold"), padx=18, pady=12, cursor="hand2").pack(anchor="w")
+        tk.Button(page, text="I HAVE READ THE INSTRUCTIONS  ·  BEGIN GAME  →",
+                  command=self._begin_game, bg=ACCENT, fg="#082f49", activebackground="#a5f3fc", relief="flat", font=("Segoe UI", 11, "bold"), padx=18, pady=12, cursor="hand2").pack(anchor="w")
 
     def _begin_game(self):
         rate_time = engine.now_utc()
@@ -181,16 +183,16 @@ class AuctionApp:
         #Large, stylized bid ticket: intentionally not an imitation of a real banknote.
         self.bid_card = tk.Frame(self.main, bg="#0f766e", padx=22, pady=16, highlightthickness=2, highlightbackground="#5eead4")
         self.bid_card.pack(fill="x", pady=(0, 14))
-        self._tk_label(self.bid_card, "OPPONENT'S LAST BID", bg="#0f766e", fg="#ccfbf1", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.opponent_bid_display = self._tk_label(self.bid_card, "0 toman", bg="#0f766e", fg="#ffffff", font=("Segoe UI", 28, "bold"))
-        self.opponent_bid_display.pack(anchor="w", pady=(2, 0))
-        self._tk_label(self.bid_card, "LIVE BID DISPLAY · Toman", bg="#0f766e", fg="#99f6e4", font=("Segoe UI", 9)).pack(anchor="e")
+        self._tk_label(self.bid_card, "YOUR CUMULATIVE TOTAL", bg="#0f766e", fg="#ccfbf1", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self.own_total_display = self._tk_label(self.bid_card, "0 toman", bg="#0f766e", fg="#ffffff", font=("Segoe UI", 28, "bold"))
+        self.own_total_display.pack(anchor="w", pady=(2, 0))
+        self._tk_label(self.bid_card, "YOUR RUNNING TOTAL · Toman", bg="#0f766e", fg="#99f6e4", font=("Segoe UI", 9)).pack(anchor="e")
 
         stats = tk.Frame(self.main, bg=BG)
         stats.pack(fill="x", pady=(0, 14))
         self.highest_card = tk.Frame(stats, bg=PANEL, padx=15, pady=12)
         self.highest_card.pack(side="left", fill="both", expand=True, padx=(0, 7))
-        self._tk_label(self.highest_card, "CURRENT HIGHEST BID", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self._tk_label(self.highest_card, "OPPONENT CUMULATIVE TOTAL", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self.highest_display = self._tk_label(self.highest_card, "0 toman", bg=PANEL, fg=HIGHLIGHT, font=("Segoe UI", 17, "bold"))
         self.highest_display.pack(anchor="w", pady=(3, 0))
         self.prize_card = tk.Frame(stats, bg=PANEL, padx=15, pady=12)
@@ -203,7 +205,7 @@ class AuctionApp:
         self.status.pack(anchor="w", fill="x", pady=(0, 12))
         self.input_frame = tk.Frame(self.main, bg=PANEL, padx=18, pady=16)
         self.input_frame.pack(fill="x")
-        self._tk_label(self.input_frame, "YOUR BID (TOMAN)", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self._tk_label(self.input_frame, "NEW CONTRIBUTION (TOMAN)", bg=PANEL, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
         self.bid_var = tk.StringVar()
         self.bid_entry = tk.Entry(self.input_frame, textvariable=self.bid_var, bg="#f8fafc", fg="#111827", insertbackground="#111827", relief="flat", font=("Segoe UI", 19, "bold"), width=24)
         self.bid_entry.grid(row=1, column=0, sticky="ew", ipady=7)
@@ -272,13 +274,13 @@ class AuctionApp:
                                      f"Session code: {s.sid}  |  Rate timestamp (UTC): {s.rate_timestamp}\n"
                                      "Payment: cumulative sum of each participant’s own bids. A/B/C analysis is derived post hoc from cumulative own bids relative to the prize."))
         self.turn_title.configure(text=f"YOUR TURN  ·  {self.current.label}")
-        self.opponent_bid_display.configure(text=f"{engine.money(self.opponent.last_bid)} toman")
-        self.highest_display.configure(text=f"{engine.money(s.highest_bid)} toman")
+        self.own_total_display.configure(text=f"{engine.money(self.current.cumulative_bids)} toman")
+        self.highest_display.configure(text=f"{engine.money(self.opponent.cumulative_bids)} toman")
         self.prize_display.configure(text=f"{engine.money(s.prize_toman)} toman")
-        self.status.configure(text=(f"Opponent's last bid: {engine.money(self.opponent.last_bid)} toman. "
-                                    f"Your last individual bid: {engine.money(self.current.last_bid)} toman. "
-                                    f"Your cumulative payment so far: {engine.money(self.current.cumulative_bids)} toman. "
-                                    "Enter an amount above the current highest bid, or pass."))
+        self.status.configure(text=(f"Opponent cumulative total: {engine.money(self.opponent.cumulative_bids)} toman. "
+                                    f"Your previous individual contribution: {engine.money(self.current.last_bid)} toman. "
+                                    f"Your cumulative total before this contribution: {engine.money(self.current.cumulative_bids)} toman. "
+                                    "Enter a positive contribution. It will be added to your cumulative total; the resulting total must exceed the opponent’s cumulative total, but the contribution itself may be smaller than your previous contribution."))
         self._refresh_history()
         self.display_at, self.display_clock = "", 0.0
         self.opportunity_at, self.opportunity_clock = "", 0.0
@@ -287,10 +289,10 @@ class AuctionApp:
     def _refresh_history(self):
         bid_events = [e for e in self.session.events if e.action == "bid" and e.bid is not None]
         if not bid_events:
-            self.history_display.configure(text="No bids yet — the opening bid can be any positive amount.")
+            self.history_display.configure(text="No contributions yet — the opening contribution can be any positive amount.")
             return
         label_by_id = {p.pid: p.label for p in self.session.players}
-        chunks = [f"{i}. {label_by_id[e.pid]}  ·  {engine.money(e.bid)} toman" for i, e in enumerate(bid_events, 1)]
+        chunks = [f"{i}. {label_by_id[e.pid]}  ·  +{engine.money(e.bid)} = {engine.money(e.participant_cumulative_after)} cumulative toman" for i, e in enumerate(bid_events, 1)]
         self.history_display.configure(text="     →     ".join(chunks))
 
     def _mark_opponent_displayed(self):
@@ -316,8 +318,11 @@ class AuctionApp:
             self.status.configure(text=f"{exc}. Correct the entry; the response clock continues.")
             self.bid_entry.focus_set()
             return
-        if bid <= self.session.highest_bid:
-            self.status.configure(text=f"Bid must exceed {engine.money(self.session.highest_bid)} toman. The response clock continues.")
+        proposed_total = self.current.cumulative_bids + bid
+        if proposed_total <= self.opponent.cumulative_bids:
+            needed = self.opponent.cumulative_bids - self.current.cumulative_bids
+            self.status.configure(text=(f"Your cumulative total after adding this contribution must exceed {engine.money(self.opponent.cumulative_bids)} toman. "
+                                        f"Enter a contribution greater than {engine.money(needed)} toman. The response clock continues."))
             self.bid_entry.focus_set()
             return
         self._accept_decision("bid", bid, submitted_at, submitted_clock)
@@ -334,10 +339,11 @@ class AuctionApp:
         timing = (self.display_at, self.opportunity_at, submitted_at, rt_a, rt_b)
         engine.record_decision(self.session, self.current, self.opponent, action, bid, timing)
         if action == "bid":
-            self.status.configure(text=(f"Recorded bid: {engine.money(bid)} toman. "
+            self.status.configure(text=(f"Recorded contribution: {engine.money(bid)} toman. "
                                         f"Your cumulative payment is now {engine.money(self.current.cumulative_bids)} toman."))
             self.bid_card.configure(bg="#7c3aed", highlightbackground="#c4b5fd")
-            self.opponent_bid_display.configure(text=f"{engine.money(bid)} toman", bg="#7c3aed")
+            self.own_total_display.configure(text=f"{engine.money(self.current.cumulative_bids)} toman", bg="#7c3aed")
+            self.highest_display.configure(text=f"{engine.money(self.opponent.cumulative_bids)} toman")
         else:
             self.status.configure(text="Recorded pass.")
         self._refresh_history()
@@ -357,7 +363,7 @@ class AuctionApp:
             return
         self.current, self.opponent = self.opponent, self.current
         self.bid_card.configure(bg="#0f766e", highlightbackground="#5eead4")
-        self.opponent_bid_display.configure(bg="#0f766e")
+        self.own_total_display.configure(bg="#0f766e")
         self._show_turn()
 
     def _finish_game(self):
@@ -374,11 +380,11 @@ class AuctionApp:
         lines = ["VALIDATION PASSED", *[f"✓ {x}" for x in checks], ""]
         if winner:
             winner_p = next(p for p in self.session.players if p.pid == winner)
-            lines.append(f"Winner: {winner_p.label}; winning bid: {engine.money(result['winning_bid'])} toman")
+            lines.append(f"Winner: {winner_p.label}; winning cumulative total: {engine.money(result['winning_bid'])} toman")
         else:
             lines.append("No valid bids; no winner.")
         for p in self.session.players:
-            lines.append(f"{p.label}: last individual bid {engine.money(p.last_bid)}; cumulative bids/payment {engine.money(p.cumulative_bids)}; net payoff {engine.money(result['payoffs'][p.pid])} toman")
+            lines.append(f"{p.label}: last contribution {engine.money(p.last_bid)}; cumulative total/payment {engine.money(p.cumulative_bids)}; net payoff {engine.money(result['payoffs'][p.pid])} toman")
         lines.append(f"Stages: {self.session.stages}; bids: {sum(e.action == 'bid' for e in self.session.events)}; escalations: {self.session.escalation_count}; leader changes: {self.session.leader_change_count}")
         lines.append(f"Round duration: {result['duration']:.3f} seconds")
         lines.append("\nPOST-HOC COMPETITIVE-AROUSAL CLASSIFICATION (behavioral proxy)")
