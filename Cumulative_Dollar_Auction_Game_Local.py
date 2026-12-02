@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-GAME_VERSION = "thesis_game_2_cumulative_all_pay"
+GAME_VERSION = "thesis_game_2_cumulative_leader_v2"
 MODE_A = "A_opportunity_start_to_response"
 MODE_B = "B_opponent_bid_display_to_response"
 
@@ -50,6 +50,8 @@ class Event:
     action: str
     bid: Decimal | None
     opponent_previous_bid: Decimal
+    participant_cumulative_after: Decimal
+    opponent_cumulative_at_decision: Decimal
     event_timestamp: str
     opponent_bid_displayed_at: str
     response_opportunity_started_at: str
@@ -88,9 +90,10 @@ def ask_decision(player: Player, opponent: Player, s: Session):
     print("\n" + "-" * 62)
     print(f"Turn: {player.label} ({player.pid})")
     print(f"Prize: {money(s.prize_toman)} toman")
-    print(f"Current highest bid: {money(s.highest_bid)} toman")
-    print(f"Your last bid: {money(player.last_bid)} toman")
-    print(f"Opponent's last bid: {money(opponent.last_bid)} toman")
+    print(f"Current leading cumulative total: {money(s.highest_bid)} toman")
+    print(f"Your cumulative total before this turn: {money(player.cumulative_bids)} toman")
+    print(f"Opponent's cumulative total: {money(opponent.cumulative_bids)} toman")
+    print("Your new contribution will be added to your previous contributions.")
     display_at, display_clock = now_utc(), time.perf_counter()
     opportunity_at, opportunity_clock = now_utc(), time.perf_counter()
     while True:
@@ -105,8 +108,10 @@ def ask_decision(player: Player, opponent: Player, s: Session):
         except ValueError as e:
             print(f"Input error: {e}")
         else:
-            if bid <= s.highest_bid:
-                print(f"Bid must exceed {money(s.highest_bid)} toman.")
+            proposed_total = player.cumulative_bids + bid
+            if proposed_total <= opponent.cumulative_bids:
+                needed = opponent.cumulative_bids - player.cumulative_bids
+                print(f"Your cumulative total must exceed the opponent's {money(opponent.cumulative_bids)} toman. Enter more than {money(needed)} toman.")
             else:
                 return "bid", bid, (display_at, opportunity_at, submitted_at, rt_a, rt_b)
         #Invalid entries do not count as a decision; restart both clocks.
@@ -119,20 +124,24 @@ def record_decision(s: Session, p: Player, opp: Player, action: str, bid: Decima
     increment, escalation, leader_change = None, 0, 0
     if action == "bid":
         assert bid is not None
-        increment = bid - old_high
+        increment = bid #new contribution; it need not exceed the previous contribution
         if old_leader is not None:
             escalation = 1
             s.escalation_count += 1
-            if p.pid != old_leader:
+        proposed_cumulative = p.cumulative_bids + bid
+        if proposed_cumulative <= opp.cumulative_bids:
+            raise ValueError("The resulting cumulative total must exceed the opponent's cumulative total.")
+        p.last_bid = bid
+        p.cumulative_bids = proposed_cumulative
+        if p.cumulative_bids > opp.cumulative_bids:
+            s.highest_bid = p.cumulative_bids
+            s.leader_id = p.pid
+            if old_leader is not None and p.pid != old_leader:
                 leader_change = 1
                 s.leader_change_count += 1
-        p.last_bid = bid
-        p.cumulative_bids += bid
-        s.highest_bid = bid
-        s.leader_id = p.pid
     s.stages += 1
     selected_rt = rt_a if s.reaction_mode == MODE_A else rt_b
-    s.events.append(Event(f"EVT-{s.stages:03d}", s.stages, p.pid, opp.pid, action, bid, opp.last_bid, submitted_at, display_at, opportunity_at, submitted_at, rt_a, rt_b, selected_rt, s.reaction_mode, old_leader, s.leader_id, increment, escalation, leader_change))
+    s.events.append(Event(f"EVT-{s.stages:03d}", s.stages, p.pid, opp.pid, action, bid, opp.last_bid, p.cumulative_bids, opp.cumulative_bids, submitted_at, display_at, opportunity_at, submitted_at, rt_a, rt_b, selected_rt, s.reaction_mode, old_leader, s.leader_id, increment, escalation, leader_change))
 
 def play(s: Session):
     order = s.players[:]
@@ -155,7 +164,7 @@ def play(s: Session):
 def outcome(s: Session):
     ended = now_utc()
     duration = max(0.0, time.perf_counter() - s.started_clock)
-    winner = s.leader_id
+    winner = max(s.players, key=lambda p: p.cumulative_bids).pid if any(p.cumulative_bids > 0 for p in s.players) else None
     loser = next((p.pid for p in s.players if winner and p.pid != winner), None)
     payments = {p.pid: p.cumulative_bids for p in s.players}
     payoffs = {}
@@ -166,91 +175,69 @@ def outcome(s: Session):
             payoffs[p.pid] = s.prize_toman - p.cumulative_bids
         else:
             payoffs[p.pid] = -p.cumulative_bids
-    winning_bid = next((p.last_bid for p in s.players if p.pid == winner), None)
-    return {"ended": ended, 
-            "duration": duration, 
-            "winner": winner, 
-            "loser": loser,
-            "payments": payments, 
-            "payoffs": payoffs, 
-            "winning_bid": winning_bid,
-            "winning_bid_minus_prize": winning_bid - s.prize_toman if winning_bid is not None else None,
-            "winning_bid_ratio": float(winning_bid / s.prize_toman) if winning_bid is not None and s.prize_toman > 0 else None}
+    winning_bid = next((p.cumulative_bids for p in s.players if p.pid == winner), None)
+    return {"ended": ended,
+             "duration": duration,
+             "winner": winner,
+             "loser": loser,
+             "payments": payments,
+             "payoffs": payoffs,
+             "winning_bid": winning_bid,
+             "winning_bid_minus_prize": winning_bid - s.prize_toman if winning_bid is not None else None,
+             "winning_bid_ratio": float(winning_bid / s.prize_toman) if winning_bid is not None and s.prize_toman > 0 else None}
+
 
 def validate_game(s: Session, result: dict) -> list[str]:
-    #Validate event order, bid progression, leader state, and first-game payoffs. Raises ValueError on inconsistency; returns a short list of passed checks otherwise.
-    
+    #Reconstruct cumulative standings and verify every recorded decision.
     if not s.events:
         raise ValueError("A game must contain at least one decision event.")
-    player_ids = {p.pid for p in s.players}
-    if len(player_ids) != 2:
-        raise ValueError("This prototype must contain exactly two players.")
-    if len({e.event_id for e in s.events}) != len(s.events):
-        raise ValueError("Duplicate event_id detected.")
-
-    last_bids = {pid: Decimal("0") for pid in player_ids}
-    cumulative_bids = {pid: Decimal("0") for pid in player_ids}
-    highest = Decimal("0")
+    ids = {p.pid for p in s.players}
+    if len(ids) != 2 or len({e.event_id for e in s.events}) != len(s.events):
+        raise ValueError("Exactly two players and unique event IDs are required.")
+    totals = {pid: Decimal("0") for pid in ids}
+    last = {pid: Decimal("0") for pid in ids}
     leader = None
-    checks = ["two-player roster and unique event IDs"]
-
-    for expected_stage, e in enumerate(s.events, start=1):
-        if e.stage != expected_stage:
-            raise ValueError(f"Non-sequential stage number at event {expected_stage}.")
-        if e.pid not in player_ids or e.opponent_id not in player_ids or e.pid == e.opponent_id:
-            raise ValueError(f"Unknown or invalid participant IDs at stage {e.stage}.")
-        if e.action not in {"bid", "pass"}:
-            raise ValueError(f"Invalid action at stage {e.stage}: {e.action!r}.")
+    high = Decimal("0")
+    for stage, e in enumerate(s.events, 1):
+        if e.stage != stage or e.pid not in ids or e.opponent_id not in ids or e.pid == e.opponent_id:
+            raise ValueError(f"Invalid event identity/order at stage {stage}.")
         if e.previous_leader_id != leader:
-            raise ValueError(f"Previous leader mismatch at stage {e.stage}.")
-        if e.opponent_previous_bid != last_bids[e.opponent_id]:
-            raise ValueError(f"Opponent's previous bid mismatch at stage {e.stage}.")
-
+            raise ValueError(f"Previous leader mismatch at stage {stage}.")
+        if e.opponent_previous_bid != last[e.opponent_id]:
+            raise ValueError(f"Opponent last-contribution mismatch at stage {stage}.")
         if e.action == "bid":
-            if e.bid is None or e.bid <= highest:
-                raise ValueError(f"Bid is missing or not strictly increasing at stage {e.stage}.")
-            if e.bid_increment != e.bid - highest:
-                raise ValueError(f"Bid increment mismatch at stage {e.stage}.")
-            last_bids[e.pid] = e.bid
-            cumulative_bids[e.pid] += e.bid
-            highest = e.bid
-            leader = e.pid
-        elif e.bid is not None:
-            raise ValueError(f"Pass action must not contain a bid at stage {e.stage}.")
-
+            if e.bid is None or e.bid <= 0:
+                raise ValueError(f"Contribution must be positive at stage {stage}.")
+            totals[e.pid] += e.bid
+            last[e.pid] = e.bid
+            if totals[e.pid] <= totals[e.opponent_id]:
+                raise ValueError(f"Cumulative total did not overtake opponent at stage {stage}.")
+            if e.bid_increment != e.bid:
+                raise ValueError(f"Contribution field mismatch at stage {stage}.")
+            leader, high = e.pid, totals[e.pid]
+        elif e.action != "pass" or e.bid is not None:
+            raise ValueError(f"Invalid pass/action at stage {stage}.")
+        if e.participant_cumulative_after != totals[e.pid] or e.opponent_cumulative_at_decision != totals[e.opponent_id]:
+            raise ValueError(f"Cumulative display snapshot mismatch at stage {stage}.")
         if e.leader_after_id != leader:
-            raise ValueError(f"Leader-after-decision mismatch at stage {e.stage}.")
-
-    if s.highest_bid != highest or s.leader_id != leader:
-        raise ValueError("Final game state does not match the recorded event stream.")
+            raise ValueError(f"Leader mismatch after stage {stage}.")
+    if s.highest_bid != high or s.leader_id != leader:
+        raise ValueError("Final cumulative leader state does not match events.")
     for p in s.players:
-        if p.last_bid != last_bids[p.pid]:
-            raise ValueError(f"Final bid mismatch for participant {p.pid}.")
-        if p.cumulative_bids != cumulative_bids[p.pid]:
-            raise ValueError(f"Cumulative bid total mismatch for participant {p.pid}.")
-
-    expected_winner = leader
-    if result["winner"] != expected_winner:
-        raise ValueError("Winner does not match the final valid bid.")
+        if p.last_bid != last[p.pid] or p.cumulative_bids != totals[p.pid]:
+            raise ValueError(f"Participant totals mismatch for {p.pid}.")
+    winner = max(s.players, key=lambda p: p.cumulative_bids).pid if any(totals.values()) else None
+    if result["winner"] != winner:
+        raise ValueError("Winner must be the participant with the highest cumulative total.")
     for p in s.players:
-        expected_payment = cumulative_bids[p.pid]
-        if result["payments"][p.pid] != expected_payment:
-            raise ValueError(f"Payment mismatch for participant {p.pid}.")
-        if expected_winner is None:
-            expected_payoff = Decimal("0")
-        elif p.pid == expected_winner:
-            expected_payoff = s.prize_toman - cumulative_bids[p.pid]
-        else:
-            expected_payoff = -cumulative_bids[p.pid]
-        if result["payoffs"][p.pid] != expected_payoff:
-            raise ValueError(f"Net payoff mismatch for participant {p.pid}.")
-
-    checks.extend(["sequential stages and valid action types", "strictly increasing bids and bid increments", "leader and opponent-bid history reconstructed from events", "final bids, cumulative payments, winner, and net payoffs consistent with Game 2"])
-    return checks
+        payment = totals[p.pid]
+        payoff = Decimal("0") if winner is None else (s.prize_toman-payment if p.pid == winner else -payment)
+        if result["payments"][p.pid] != payment or result["payoffs"][p.pid] != payoff:
+            raise ValueError(f"Payment/payoff mismatch for {p.pid}.")
+    return ["two-player roster and unique event IDs", "sequential decision events", "positive contributions; contribution size may decrease or repeat", "cumulative leader and displayed totals reconstructed from event history", "final cumulative payments, winner, and net payoffs validated"]
 
 def non_overwriting_path(path: Path) -> Path:
     #Return path if unused, otherwise choose a numbered filename without overwriting.
-
     if not path.exists():
         return path
     stem, suffix = path.stem, path.suffix
@@ -262,9 +249,7 @@ def non_overwriting_path(path: Path) -> Path:
         index += 1
 
 def classify_competitive_arousal(bid: Decimal | None, prize: Decimal) -> str | None:
-    """
-    Post-hoc operational category from the participant's cumulative own bids vs prize.
-
+    """Post-hoc operational category from the participant's cumulative own bids vs prize.
     A: cumulative bids < 50% of prize; B: 50% through prize inclusive;
     C: cumulative bids > prize. A zero/no-bid state is classified A (green).
     This is a behavioral proxy derived after the task, not a direct psychometric
@@ -282,23 +267,22 @@ def classify_competitive_arousal(bid: Decimal | None, prize: Decimal) -> str | N
 def build_stage_analysis(s: Session) -> list[dict]:
     #Post-hoc A/B/C coding from each player's cumulative own bids. The running cumulative total is updated only when that participant bids. Once either player's cumulative total exceeds the prize, all later auction events (including pass/surrender) are marked C/red, matching the sticky-red convention used in the thesis data presentation.
     
-    cumulative = {p.pid: Decimal("0") for p in s.players}
     crossed_red_threshold = False
     rows = []
     for e in sorted(s.events, key=lambda x: x.stage):
-        if e.action == "bid" and e.bid is not None:
-            cumulative[e.pid] += e.bid
-            if cumulative[e.pid] > s.prize_toman:
-                crossed_red_threshold = True
-        total = cumulative[e.pid]
+        total = e.participant_cumulative_after
+        if total > s.prize_toman:
+            crossed_red_threshold = True
         level = "C" if crossed_red_threshold else classify_competitive_arousal(total, s.prize_toman)
-        rows.append({"session_code": s.sid, 
-                     "stage_number": e.stage, 
+        rows.append({"session_code": s.sid,
+                     "stage_number": e.stage,
                      "event_code": e.event_id,
-                     "participant_id": e.pid, 
+                     "participant_id": e.pid,
                      "opponent_id": e.opponent_id,
-                     "action": e.action, 
-                     "new_bid_toman": blank(e.bid),
+                     "action": e.action,
+                     "new_contribution_toman": blank(e.bid),
+                     "participant_cumulative_total_toman": format(total, "f"),
+                     "opponent_cumulative_total_toman": format(e.opponent_cumulative_at_decision, "f"),
                      "participant_cumulative_bids_toman": format(total, "f") if total > 0 else "",
                      "prize_toman": format(s.prize_toman, "f"),
                      "cumulative_bids_to_prize_ratio": f"{float(total / s.prize_toman):.6f}" if total > 0 and s.prize_toman > 0 else "",
@@ -315,10 +299,11 @@ def summarize_competitive_arousal(s: Session) -> list[dict]:
     for p in s.players:
         own = [r for r in rows if r["participant_id"] == p.pid]
         levels = [r["competitive_arousal_level"] for r in own if r["competitive_arousal_level"]]
-        out.append({"session_code": s.sid, 
-                    "participant_id": p.pid, 
+        out.append({"session_code": s.sid,
+                    "participant_id": p.pid,
                     "participant_label": p.label,
-                    "final_individual_bid_toman": format(p.last_bid, "f"),
+                    "final_contribution_toman": format(p.last_bid, "f"),
+                    "final_cumulative_standing_toman": format(p.cumulative_bids, "f"),
                     "cumulative_total_bids_toman": format(p.cumulative_bids, "f"),
                     "final_payment_toman": format(p.cumulative_bids, "f"),
                     "prize_toman": format(s.prize_toman, "f"),
@@ -382,11 +367,10 @@ def save_excel_workbook(s: Session, result: dict, path: Path, notes: str = "") -
     header_font = Font(name="Aptos", bold=True, color="FFFFFF", size=10)
     thin_gray = Side(style="thin", color="D7DEE8")
     border = Border(bottom=thin_gray)
-    level_fills = {
-        "A": PatternFill("solid", fgColor="D9EAD3"), #green: below half prize
-        "B": PatternFill("solid", fgColor="FFF2CC"), #amber: half to prize
-        "C": PatternFill("solid", fgColor="F4CCCC"), #red: above prize
-        }
+    level_fills = {"A": PatternFill("solid", fgColor="D9EAD3"), #green: below half prize
+                   "B": PatternFill("solid", fgColor="FFF2CC"), #amber: half to prize
+                   "C": PatternFill("solid", fgColor="F4CCCC"), #red: above prize
+    }
 
     def write_dict_sheet(ws, rows):
         if not rows:
@@ -428,7 +412,7 @@ def save_excel_workbook(s: Session, result: dict, path: Path, notes: str = "") -
                 if level in level_fills:
                     ws.cell(r, level_col).fill = level_fills[level]
                     ws.cell(r, level_col).font = Font(name="Aptos", bold=True, size=10, color="202938")
-                    #Tint the full event/stage row so amounts, actions, and surrenderremain visibly in the same category (especially sticky-red tail stages).
+                    #Tint the full event/stage row so amounts, actions, and surrender remain visibly in the same category (especially sticky-red tail stages).
                     if ws.title in {"Decision Data", "Stage Analysis"}:
                         for cell in ws[r]:
                             cell.fill = level_fills[level]
@@ -452,14 +436,13 @@ def save_excel_workbook(s: Session, result: dict, path: Path, notes: str = "") -
     write_dict_sheet(ws_stage, stage_rows)
     write_dict_sheet(ws_summary, summary_rows)
 
-    #Read Me / metadata sheet with an explicit color legend and method note.
-    ws_info.append(["DOLLAR AUCTION · GAME 2", "v4.5"])
+    ws_info.append(["DOLLAR AUCTION · GAME 2", "Cumulative standing v2"])
     ws_info.append(["Workbook contents", "Decision Data = event-level records; Stage Analysis = bid trajectory at each decision; Participant Summary = per-player category counts; Read Me = rules and limitations."])
     ws_info.append(["Competitive-arousal category", "Operational post-hoc classification based on each participant's cumulative own bids relative to the prize; not a category assigned at game start."])
     ws_info.append(["A · 0% through below 50% of prize", "Green fill; cumulative own bids below half the prize (including zero)"])
     ws_info.append(["B · 50% through 100% of prize (inclusive)", "Amber/yellow fill"])
     ws_info.append(["C · cumulative above 100% of prize and all later stages", "Red/pink fill; once a participant cumulative total exceeds prize, every subsequent event/stage is red, including final bid and pass/surrender"])
-    ws_info.append(["Payment rule", "Game 2: each participant pays the sum of all their own valid bids across the game, whether winner or loser."])
+    ws_info.append(["Payment rule", "Each new contribution is added to the participant’s running total. Winner = highest final cumulative total. Both participants pay the sum of their own contributions. A new contribution may be smaller than the previous contribution, but the resulting cumulative total must exceed the opponent’s current cumulative total."])
     ws_info.append(["Exchange rate", f"Fixed session rate: {money(s.rate)} toman per USD; source: {s.rate_source}; timestamp: {s.rate_timestamp}"])
     ws_info.append(["Research limitation", "These A/B/C labels are bid-trajectory behavioral proxies, not direct self-report or physiological measures of subjective arousal. Confirm operational thresholds against the final thesis protocol before formal collection."])
     ws_info.append(["Notes", notes])
@@ -486,7 +469,7 @@ def save_excel_workbook(s: Session, result: dict, path: Path, notes: str = "") -
     wb.save(path)
     return path
 
-FIELDS = ["game_version", "session_code", "round_number", "event_code", "stage_number", "participant_id", "opponent_id", "action", "new_bid_toman", "opponent_previous_bid_toman", "event_timestamp", "opponent_bid_displayed_at", "response_opportunity_started_at", "response_submitted_at", "reaction_time_seconds_mode_a", "reaction_time_seconds_mode_b", "selected_reaction_mode", "selected_reaction_time_seconds", "previous_leader_id", "leader_after_decision_id", "bid_increment_toman", "is_escalation", "is_leader_change", "prize_usd", "usd_to_toman_rate", "prize_toman", "rate_source", "rate_method", "rate_timestamp", "round_started_at", "round_ended_at", "round_duration_seconds", "total_bids", "total_stages", "escalation_count", "leader_change_count", "winner_id", "loser_id", "winning_bid_toman", "winning_bid_minus_prize_toman", "winning_bid_to_prize_ratio", "participant_final_bid_toman", "participant_payment_toman", "participant_net_payoff_toman", "termination_reason", "participant_current_bid_toman", "participant_cumulative_bids_toman", "competitive_arousal_level", "competitive_arousal_rule", "competitive_arousal_ratio_to_prize", "chronological_bid_sequence_toman", "chronological_bid_sequence", "notes"]
+FIELDS = ["game_version", "session_code", "round_number", "event_code", "stage_number", "participant_id", "opponent_id", "action", "new_contribution_toman", "opponent_previous_contribution_toman", "participant_cumulative_total_after_decision_toman", "opponent_cumulative_total_at_decision_toman", "event_timestamp", "opponent_cumulative_displayed_at", "response_opportunity_started_at", "response_submitted_at", "reaction_time_seconds_mode_a", "reaction_time_seconds_mode_b", "selected_reaction_mode", "selected_reaction_time_seconds", "previous_leader_id", "leader_after_decision_id", "new_contribution_amount_toman", "is_escalation", "is_leader_change", "prize_usd", "usd_to_toman_rate", "prize_toman", "rate_source", "rate_method", "rate_timestamp", "round_started_at", "round_ended_at", "round_duration_seconds", "total_bids", "total_stages", "escalation_count", "leader_change_count", "winner_id", "loser_id", "winning_cumulative_total_toman", "winning_cumulative_total_minus_prize_toman", "winning_cumulative_total_to_prize_ratio", "participant_final_contribution_toman", "participant_payment_toman", "participant_net_payoff_toman", "termination_reason", "participant_current_contribution_toman", "participant_cumulative_bids_toman", "competitive_arousal_level", "competitive_arousal_rule", "competitive_arousal_ratio_to_prize", "chronological_bid_sequence_toman", "chronological_bid_sequence", "notes"]
 
 def save_csv(s: Session, result: dict, path: Path, notes: str):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -495,31 +478,30 @@ def save_csv(s: Session, result: dict, path: Path, notes: str):
     bid_events = [e for e in s.events if e.action == "bid" and e.bid is not None]
     chronological_amounts = " → ".join(money(e.bid) for e in bid_events)
     chronological_labeled = " → ".join(f"{player_labels[e.pid]}: {money(e.bid)}" for e in bid_events)
-    current_bids = {p.pid: Decimal("0") for p in s.players}
     crossed_red_threshold = False
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=FIELDS)
         writer.writeheader()
         for e in s.events:
             p = next(x for x in s.players if x.pid == e.pid)
-            if e.action == "bid" and e.bid is not None:
-                current_bids[e.pid] += e.bid
-                if current_bids[e.pid] > s.prize_toman:
-                    crossed_red_threshold = True
-            current_bid = current_bids[e.pid]
+            current_bid = e.participant_cumulative_after
+            if current_bid > s.prize_toman:
+                crossed_red_threshold = True
             event_level = "C" if crossed_red_threshold else classify_competitive_arousal(current_bid, s.prize_toman)
-            row = {"game_version": GAME_VERSION, 
-                   "session_code": s.sid, 
+            row = {"game_version": GAME_VERSION,
+                   "session_code": s.sid,
                    "round_number": 1,
-                   "event_code": e.event_id, 
-                   "stage_number": e.stage, 
+                   "event_code": e.event_id,
+                   "stage_number": e.stage,
                    "participant_id": e.pid,
-                   "opponent_id": e.opponent_id, 
-                   "action": e.action, 
-                   "new_bid_toman": blank(e.bid),
-                   "opponent_previous_bid_toman": format(e.opponent_previous_bid, "f"),
+                   "opponent_id": e.opponent_id,
+                   "action": e.action,
+                   "new_contribution_toman": blank(e.bid),
+                   "opponent_previous_contribution_toman": format(e.opponent_previous_bid, "f"),
+                   "participant_cumulative_total_after_decision_toman": format(e.participant_cumulative_after, "f"),
+                   "opponent_cumulative_total_at_decision_toman": format(e.opponent_cumulative_at_decision, "f"),
                    "event_timestamp": e.event_timestamp, 
-                   "opponent_bid_displayed_at": e.opponent_bid_displayed_at,
+                   "opponent_cumulative_displayed_at": e.opponent_bid_displayed_at,
                    "response_opportunity_started_at": e.response_opportunity_started_at,
                    "response_submitted_at": e.response_submitted_at,
                    "reaction_time_seconds_mode_a": f"{e.rt_a:.6f}", 
@@ -528,46 +510,48 @@ def save_csv(s: Session, result: dict, path: Path, notes: str):
                    "selected_reaction_time_seconds": f"{e.selected_rt:.6f}",
                    "previous_leader_id": e.previous_leader_id or "", 
                    "leader_after_decision_id": e.leader_after_id or "",
-                   "bid_increment_toman": blank(e.bid_increment), 
+                   "new_contribution_amount_toman": blank(e.bid_increment), 
                    "is_escalation": e.escalation,
-                   "is_leader_change": e.leader_change, 
+                   "is_leader_change": e.leader_change,
                    "prize_usd": format(s.prize_usd, "f"),
-                   "usd_to_toman_rate": format(s.rate, "f"), 
+                   "usd_to_toman_rate": format(s.rate, "f"),
                    "prize_toman": format(s.prize_toman, "f"),
-                   "rate_source": s.rate_source, "rate_method": "manual", 
+                   "rate_source": s.rate_source,
+                   "rate_method": "manual",
                    "rate_timestamp": s.rate_timestamp,
-                   "round_started_at": s.started_at, 
+                   "round_started_at": s.started_at,
                    "round_ended_at": result["ended"],
                    "round_duration_seconds": f"{result['duration']:.6f}", 
                    "total_bids": bids,
-                   "total_stages": s.stages, 
+                   "total_stages": s.stages,
                    "escalation_count": s.escalation_count,
-                   "leader_change_count": s.leader_change_count, 
+                   "leader_change_count": s.leader_change_count,
                    "winner_id": result["winner"] or "",
                    "loser_id": result["loser"] or "", 
-                   "winning_bid_toman": blank(result["winning_bid"]),
-                   "winning_bid_minus_prize_toman": blank(result["winning_bid_minus_prize"]),
-                   "winning_bid_to_prize_ratio": "" if result["winning_bid_ratio"] is None else f"{result['winning_bid_ratio']:.6f}",
-                   "participant_final_bid_toman": format(p.last_bid, "f"),
+                   "winning_cumulative_total_toman": blank(result["winning_bid"]),
+                   "winning_cumulative_total_minus_prize_toman": blank(result["winning_bid_minus_prize"]),
+                   "winning_cumulative_total_to_prize_ratio": "" if result["winning_bid_ratio"] is None else f"{result['winning_bid_ratio']:.6f}",
+                   "participant_final_contribution_toman": format(p.last_bid, "f"),
                    "participant_payment_toman": format(result["payments"][p.pid], "f"),
                    "participant_net_payoff_toman": format(result["payoffs"][p.pid], "f"),
                    "termination_reason": s.termination_reason,
-                   "participant_current_bid_toman": format(p.last_bid, "f") if p.last_bid > 0 else "",
+                   "participant_current_contribution_toman": format(p.last_bid, "f") if p.last_bid > 0 else "",
                    "participant_cumulative_bids_toman": format(current_bid, "f") if current_bid > 0 else "",
                    "competitive_arousal_level": event_level or "",
-                   "competitive_arousal_rule": "A: cumulative own bids <50% prize; B: 50%-100% inclusive; C: cumulative own bids >100%; after any cumulative total crosses 100%, all later events including pass/surrender remain C/red",
+                   "competitive_arousal_rule": "A: cumulative own contributions <50% prize; B: 50%-100% inclusive; C: cumulative own contributions >100%; after any cumulative total crosses 100%, all later events including pass/surrender remain C/red",
                    "competitive_arousal_ratio_to_prize": f"{float(current_bid / s.prize_toman):.6f}" if s.prize_toman > 0 and current_bid > 0 else "",
                    "chronological_bid_sequence_toman": chronological_amounts,
-                   "chronological_bid_sequence": chronological_labeled, "notes": notes}
+                   "chronological_bid_sequence": chronological_labeled,
+                   "notes": notes}
             writer.writerow(row)
 
 def main():
     print("Dollar Auction — Thesis Game 2 / cumulative all-pay local two-player prototype")
     print("Amounts are in TOMAN. Each player pays the sum of all their own bids, including the losing player.")
-    print("No fixed increment or maximum bid. Type P to pass.\n")
+    print("Each positive contribution is added to your own running total. Your cumulative total must exceed the opponent cumulative total. The individual contribution need not exceed the previous contribution. Type P to pass.\n")
     prize_usd = ask_decimal("Prize value in USD: ", "Prize value", True)
     rate = ask_decimal("Manual free-market rate (TOMAN per USD): ", "Rate", True)
-    rate_timestamp = now_utc()  #capture when the rate is entered, not after later prompts
+    rate_timestamp = now_utc() #capture when the rate is entered, not after later prompts
     rate_source = input("Rate source/description (record what you actually used): ").strip()
     if not rate_source:
         rate_source = "Not provided by researcher"
@@ -577,7 +561,8 @@ def main():
     p1_label = input("Participant 1 label (use a pseudonym, not a real name) [Player A]: ").strip() or "Player A"
     p2_label = input("Participant 2 label (use a pseudonym, not a real name) [Player B]: ").strip() or "Player B"
     p1, p2 = Player("P-" + uuid.uuid4().hex[:8].upper(), p1_label), Player("P-" + uuid.uuid4().hex[:8].upper(), p2_label)
-    s = Session("SES-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:4].upper(), prize_usd, rate, prize_usd * rate, rate_source, rate_timestamp, MODE_A if mode == "a" else MODE_B, [p1, p2])
+    s = Session("SES-" + datetime.now(timezone.utc).strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:4].upper(), prize_usd, rate, prize_usd * rate, rate_source, rate_timestamp,
+                MODE_A if mode == "a" else MODE_B, [p1, p2])
     print(f"\nFixed prize: {money(s.prize_toman)} toman (${money(prize_usd)} × {money(rate)} toman/USD)")
     print(f"Session ID: {s.sid}; rate timestamp (UTC): {rate_timestamp}; method: manual")
     input("Read the same neutral instructions to both participants, then press Enter to start...")
@@ -595,11 +580,11 @@ def main():
     print("\nRESULT")
     if r["winner"]:
         winner = next(p for p in s.players if p.pid == r["winner"])
-        print(f"Winner: {winner.label} ({winner.pid}); winning bid: {money(r['winning_bid'])} toman")
+        print(f"Winner: {winner.label} ({winner.pid}); winning cumulative total: {money(r['winning_bid'])} toman")
     else:
         print("No valid bids; no winner.")
     for p in s.players:
-        print(f"{p.label}: final bid {money(p.last_bid)} toman; payment {money(r['payments'][p.pid])} toman; net payoff {money(r['payoffs'][p.pid])} toman")
+        print(f"{p.label}: final contribution {money(p.last_bid)} toman; cumulative payment {money(r['payments'][p.pid])} toman; net payoff {money(r['payoffs'][p.pid])} toman")
     print(f"Stages: {s.stages}; bids: {sum(e.action == 'bid' for e in s.events)}; escalations: {s.escalation_count}; leader changes: {s.leader_change_count}")
     print(f"Round duration: {r['duration']:.3f} seconds")
     default = f"dollar_auction_game2_{s.sid}.csv"
